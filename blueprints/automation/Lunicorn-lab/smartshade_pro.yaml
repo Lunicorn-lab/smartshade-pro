@@ -1,0 +1,507 @@
+blueprint:
+  name: 🪟☀️ SmartShade Pro — Roller Shade Autopilot (Sun + Temp) with Manual Override & Anti-Jitter
+  description: >
+    Welcome to **SmartShade Pro** 😎✨ — a blueprint that drives your roller shades like a comfort-first product:
+
+    ✅ Sun logic:
+      - Window bearing + tolerance determines whether the sun “hits the window” ☀️🪟
+      - Elevation + strength yields a smooth target position (not just on/off)
+
+    ✅ Night mode 🌙:
+      - At night, the shade moves to `night_pos`, but never below `min_open` (comfort/safety floor)
+
+    ✅ Temperature-gated shading 🌡️:
+      - Shading is only allowed if it’s warm enough outside
+      - Hysteresis prevents fluttering (ON above X°C, OFF below Y°C)
+
+    ✅ Manual Override (wall switch / direct control) ✋:
+      - Any manual move sets an override
+      - While override is active, the automation will NOT fight you
+      - It only resumes on a “real event”:
+          • mode change (Day/Night/Twilight), or
+          • shading permission toggles (temp hysteresis)
+
+    ✅ Optimizations:
+      1) A 1-minute tick keeps event detection snappy ⚡
+         BUT: driving only happens every X minutes (update interval) — except when an override just gets released.
+      2) The shading helper only toggles when necessary (less bus/log spam 🧘)
+
+  domain: automation
+  source_url: https://github.com/Lunicorn-lab/smartshade-pro/blob/main/blueprints/automation/Lunicorn-lab/smartshade_pro.yaml
+
+  input:
+    cover_entity:
+      name: 🪟 Shade / Cover
+      description: >
+        The cover entity to control (e.g. cover.living_room_shade).
+        Must provide `current_position` in % (0..100).
+      selector:
+        entity:
+          domain: cover
+
+    window_bearing:
+      name: 🧭 Window bearing (degrees)
+      description: >
+        Direction the window faces:
+        0=North, 90=East, 180=South, 270=West.
+      default: 180
+      selector:
+        number:
+          min: 0
+          max: 359
+          step: 1
+          mode: slider
+
+    window_tolerance:
+      name: 🎯 Tolerance (± degrees)
+      description: >
+        How wide the “sun hits the window” cone is.
+        Example: Bearing=180, Tolerance=55 => 125..235°.
+        Larger = shades more often, smaller = shades less often.
+      default: 55
+      selector:
+        number:
+          min: 5
+          max: 120
+          step: 1
+          mode: slider
+
+    min_open_entity:
+      name: 🛡️ Minimum open position (helper)
+      description: >
+        input_number (0..100). Comfort/safety: the shade should never fully close.
+        Example: 10 = keep at least 10% open.
+      selector:
+        entity:
+          domain: input_number
+
+    max_open:
+      name: 🌤️ Max open during daytime (%)
+      description: >
+        Daytime position when NO shading is needed.
+      default: 100
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: slider
+
+    night_pos:
+      name: 🌙 Night position (%)
+      description: >
+        Target at night. Internally clamped to at least `min_open`.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: slider
+
+    strength:
+      name: 🕶️ Shading strength
+      description: >
+        1.0 = normal, 0.5 = gentler, 1.5 = more aggressive.
+        Tunes the dimming curve to your room.
+      default: 1.0
+      selector:
+        number:
+          min: 0.0
+          max: 2.0
+          step: 0.1
+          mode: slider
+
+    shade_elev_low:
+      name: 🌅 Shading starts at elevation (°)
+      description: >
+        Minimum sun elevation for shading to start (if sun hits the window and shading is allowed).
+      default: 5
+      selector:
+        number:
+          min: -5
+          max: 30
+          step: 1
+          mode: slider
+
+    shade_elev_high:
+      name: 🌞 Full shading at elevation (°)
+      description: >
+        Sun elevation for “full” shading.
+        A linear ramp is used between low and high.
+      default: 35
+      selector:
+        number:
+          min: 5
+          max: 70
+          step: 1
+          mode: slider
+
+    up_threshold_sensor:
+      name: 📈 Dynamic day threshold (sensor)
+      description: >
+        A sensor providing a dynamic “day starts” elevation threshold.
+        Day if sun.elevation > up_threshold.
+      selector:
+        entity:
+          domain: sensor
+
+    down_threshold_sensor:
+      name: 📉 Dynamic night threshold (sensor)
+      description: >
+        A sensor providing a dynamic “night starts” elevation threshold.
+        Night if sun.elevation < down_threshold.
+      selector:
+        entity:
+          domain: sensor
+
+    outdoor_temp_sensor:
+      name: 🌡️ Outdoor temperature sensor
+      selector:
+        entity:
+          domain: sensor
+
+    shading_temp_on:
+      name: 🔥 Enable shading at temp (°C)
+      description: >
+        Shading becomes allowed (shade_state_helper ON) at or above this temperature.
+      default: 20
+      selector:
+        number:
+          min: 0
+          max: 40
+          step: 0.5
+          mode: slider
+
+    shading_temp_off:
+      name: ❄️ Disable shading below temp (°C)
+      description: >
+        Shading becomes blocked (shade_state_helper OFF) at or below this temperature.
+        Hysteresis: should be lower than shading_temp_on.
+      default: 18
+      selector:
+        number:
+          min: 0
+          max: 40
+          step: 0.5
+          mode: slider
+
+    shade_state_helper:
+      name: 🧠 Shading permission helper (input_boolean)
+      description: >
+        Stores the hysteresis state. Auto-managed by the blueprint.
+        ON = shading allowed by temperature.
+      selector:
+        entity:
+          domain: input_boolean
+
+    update_minutes:
+      name: ⏱️ Drive interval (minutes)
+      description: >
+        How often the shade is allowed to move (e.g. every 5 minutes).
+        The tick still runs every minute for snappy event detection ⚡.
+        Exception: when a manual override is released, one immediate move is allowed.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 30
+          step: 1
+          mode: slider
+
+    deadband_percent:
+      name: 🧊 Deadband (%)
+      description: >
+        Minimum position difference before moving (anti-jitter).
+      default: 5
+      selector:
+        number:
+          min: 0
+          max: 20
+          step: 1
+          mode: slider
+
+    manual_override_helper:
+      name: ✋ Manual override helper (input_boolean)
+      description: >
+        Turned ON when a manual move is detected (wall switch, direct control).
+        While ON: tick-based driving is blocked. Re-armed only on a real event.
+      selector:
+        entity:
+          domain: input_boolean
+
+    last_auto_move_epoch:
+      name: 🕒 Last auto-move timestamp (input_number)
+      description: >
+        Unix timestamp (seconds). Set right before an automatic move (loop protection).
+        ⚠️ MUST support large ranges: e.g. 0..9999999999 with step 1.
+      selector:
+        entity:
+          domain: input_number
+
+    override_snapshot_mode:
+      name: 📌 Override snapshot — mode (input_number)
+      description: >
+        Snapshot at manual intervention:
+          0 = Twilight, 1 = Day, 2 = Night.
+        Override releases once this changes.
+      selector:
+        entity:
+          domain: input_number
+
+    override_snapshot_shade:
+      name: 📌 Override snapshot — shading permission (input_number)
+      description: >
+        Snapshot at manual intervention:
+          0 = shade_state_helper OFF, 1 = ON.
+        Override releases once this changes.
+      selector:
+        entity:
+          domain: input_number
+
+    manual_grace_seconds:
+      name: 🧯 Auto-move grace window (seconds)
+      description: >
+        After an auto-move starts, position updates within this window are treated as “still auto” (anti-loop).
+        Many covers report position changes for a while — default is intentionally generous.
+      default: 45
+      selector:
+        number:
+          min: 1
+          max: 180
+          step: 1
+          mode: slider
+
+mode: single
+
+trigger:
+  - platform: time_pattern
+    minutes: "/1"
+    id: tick
+
+  - platform: homeassistant
+    event: start
+    id: startup
+
+  - platform: state
+    entity_id: !input cover_entity
+    attribute: current_position
+    id: cover_changed
+
+variables:
+  cover_entity: !input cover_entity
+  bearing_in: !input window_bearing
+  tol_in: !input window_tolerance
+  min_open_entity: !input min_open_entity
+  max_open_in: !input max_open
+  night_pos_in: !input night_pos
+  strength_in: !input strength
+  lo_in: !input shade_elev_low
+  hi_in: !input shade_elev_high
+  up_thr_sensor: !input up_threshold_sensor
+  down_thr_sensor: !input down_threshold_sensor
+  outdoor_temp_sensor: !input outdoor_temp_sensor
+  shading_temp_on_in: !input shading_temp_on
+  shading_temp_off_in: !input shading_temp_off
+  shade_state_helper: !input shade_state_helper
+  update_minutes_in: !input update_minutes
+  deadband_in: !input deadband_percent
+
+  manual_override_helper: !input manual_override_helper
+  last_auto_move_epoch: !input last_auto_move_epoch
+  override_snapshot_mode: !input override_snapshot_mode
+  override_snapshot_shade: !input override_snapshot_shade
+  manual_grace_seconds: !input manual_grace_seconds
+
+  sun_az: "{{ state_attr('sun.sun','azimuth') | float(0) }}"
+  sun_el: "{{ state_attr('sun.sun','elevation') | float(-90) }}"
+
+  up_thr: "{{ states(up_thr_sensor) | float(999) }}"
+  down_thr: "{{ states(down_thr_sensor) | float(-999) }}"
+
+  is_night: "{{ sun_el < down_thr }}"
+  is_day: "{{ sun_el > up_thr }}"
+
+  outdoor_temp: "{{ states(outdoor_temp_sensor) | float(-100) }}"
+  shading_temp_on: "{{ shading_temp_on_in | float(20) }}"
+  shading_temp_off: "{{ shading_temp_off_in | float(18) }}"
+
+  bearing: "{{ bearing_in | float }}"
+  tol: "{{ tol_in | float }}"
+  min_open: "{{ states(min_open_entity) | float(0) }}"
+  max_open: "{{ max_open_in | float(100) }}"
+  night_pos: "{{ night_pos_in | float(0) }}"
+  strength: "{{ strength_in | float(1.0) }}"
+  lo: "{{ lo_in | float(5) }}"
+  hi: "{{ hi_in | float(35) }}"
+  update_minutes: "{{ update_minutes_in | int(5) }}"
+  deadband: "{{ deadband_in | float(5) }}"
+
+action:
+  - variables:
+      now_ts: "{{ as_timestamp(now()) | int }}"
+      last_auto_ts: "{{ states(last_auto_move_epoch) | int(0) }}"
+      grace_s: "{{ manual_grace_seconds | int(45) }}"
+      override_active: "{{ is_state(manual_override_helper, 'on') }}"
+      is_probably_auto_move: "{{ (now_ts - last_auto_ts) <= grace_s }}"
+
+      # Mode code: 0=Twilight, 1=Day, 2=Night
+      mode_code: >
+        {% if is_night %}
+          2
+        {% elif is_day %}
+          1
+        {% else %}
+          0
+        {% endif %}
+
+      # Drive interval gating
+      is_tick: "{{ trigger.id == 'tick' }}"
+      in_interval: "{{ (now().minute % update_minutes) == 0 }}"
+      can_drive_by_schedule: "{{ (not is_tick) or in_interval }}"
+
+  # 0) Manual detection: cover moved
+  - choose:
+      - conditions: "{{ trigger.id == 'cover_changed' and is_probably_auto_move }}"
+        sequence:
+          - stop: "🔁 Auto move detected (loop protection): ignoring position update."
+
+      - conditions: "{{ trigger.id == 'cover_changed' and not is_probably_auto_move }}"
+        sequence:
+          - service: input_boolean.turn_on
+            target:
+              entity_id: "{{ manual_override_helper }}"
+
+          - service: input_number.set_value
+            target:
+              entity_id: "{{ override_snapshot_mode }}"
+            data:
+              value: "{{ mode_code }}"
+
+          - service: input_number.set_value
+            target:
+              entity_id: "{{ override_snapshot_shade }}"
+            data:
+              value: "{{ 1 if is_state(shade_state_helper, 'on') else 0 }}"
+
+          - stop: "✋ Manual override set: tick driving blocked until the next real event."
+
+  # 1) Temperature hysteresis update (toggle helper only if needed)
+  - variables:
+      shade_prev_on: "{{ is_state(shade_state_helper, 'on') }}"
+
+  - choose:
+      - conditions: "{{ outdoor_temp >= shading_temp_on and not shade_prev_on }}"
+        sequence:
+          - service: input_boolean.turn_on
+            target:
+              entity_id: "{{ shade_state_helper }}"
+      - conditions: "{{ outdoor_temp <= shading_temp_off and shade_prev_on }}"
+        sequence:
+          - service: input_boolean.turn_off
+            target:
+              entity_id: "{{ shade_state_helper }}"
+
+  - variables:
+      shade_active: "{{ is_state(shade_state_helper, 'on') }}"
+      shade_code: "{{ 1 if shade_active else 0 }}"
+
+      snap_mode: "{{ states(override_snapshot_mode) | int(0) }}"
+      snap_shade: "{{ states(override_snapshot_shade) | int(0) }}"
+
+      # "Real event" = mode changes OR shading permission toggles OR startup
+      event_now: >
+        {{
+          (trigger.id == 'startup')
+          or (mode_code != snap_mode)
+          or (shade_code != snap_shade)
+        }}
+
+      override_will_release: "{{ override_active and event_now }}"
+      allow_drive_now: "{{ can_drive_by_schedule or override_will_release }}"
+
+  # 2) Override gating
+  - choose:
+      - conditions: "{{ override_active and not event_now }}"
+        sequence:
+          - stop: "🛑 Override active: no real event yet (mode/shading unchanged)."
+
+      - conditions: "{{ override_active and event_now }}"
+        sequence:
+          - service: input_boolean.turn_off
+            target:
+              entity_id: "{{ manual_override_helper }}"
+          - service: input_number.set_value
+            target:
+              entity_id: "{{ override_snapshot_mode }}"
+            data:
+              value: "{{ mode_code }}"
+          - service: input_number.set_value
+            target:
+              entity_id: "{{ override_snapshot_shade }}"
+            data:
+              value: "{{ shade_code }}"
+
+  # 3) Compute target position
+  - variables:
+      az_diff: >
+        {% set d = (sun_az - bearing) | abs %}
+        {{ [d, 360 - d] | min }}
+
+      sun_hits_window: >
+        {{ sun_el > 0 and az_diff <= tol }}
+
+      shade_factor: >
+        {% if not sun_hits_window or not shade_active %}
+          0
+        {% else %}
+          {% if hi <= lo %}
+            {{ 1 if sun_el >= lo else 0 }}
+          {% else %}
+            {% set x = (sun_el - lo) / (hi - lo) %}
+            {{ [0, [x, 1] | min] | max }}
+          {% endif %}
+        {% endif %}
+
+      day_target: >
+        {% set desired = max_open - (shade_factor * strength * (max_open - min_open)) %}
+        {{ [min_open, [desired, max_open] | min] | max | round(0) }}
+
+      night_target: >
+        {{ [night_pos, min_open] | max | round(0) }}
+
+      target_pos: >
+        {% if is_night %}
+          {{ night_target }}
+        {% elif is_day %}
+          {{ day_target }}
+        {% else %}
+          {{ none }}
+        {% endif %}
+
+      current_pos: >
+        {% set p = state_attr(cover_entity, 'current_position') %}
+        {{ (p if p is not none else 0) | float }}
+
+      should_move: >
+        {{
+          allow_drive_now
+          and target_pos is not none
+          and (target_pos - current_pos) | abs >= deadband
+        }}
+
+  # 4) Drive (set timestamp for loop protection)
+  - choose:
+      - conditions: "{{ should_move }}"
+        sequence:
+          - service: input_number.set_value
+            target:
+              entity_id: "{{ last_auto_move_epoch }}"
+            data:
+              value: "{{ as_timestamp(now()) | int }}"
+
+          - service: cover.set_cover_position
+            target:
+              entity_id: "{{ cover_entity }}"
+            data:
+              position: "{{ target_pos }}"
